@@ -55,20 +55,25 @@ export function pllList(c) {
 export const pllNode = p => (p.sys ? 'PLL' : 'pll:' + p.id);
 
 /**
- * One PLL's live state. The SYS PLL keeps the flat `pllIn` / `pllMul` keys every
- * project file and the RCC codegen already write; a named PLL lives in
- * `S.clock.plls[<id>]` as `{ in, mul, div }`.
+ * One PLL's live state. The SYS PLL keeps the flat `pllIn` / `pllMul` / `pllPre` keys
+ * every project file and the RCC codegen already write; a named PLL lives in
+ * `S.clock.plls[<id>]` as `{ in, pre, mul, div }`.
+ *
+ * `pre` is the divider IN FRONT of the multiplier (`prediv:` in the file — CH32H417's
+ * PLL_SRC_DIV, one 6-bit field shared by every PLLSRC choice). It is a separate dial
+ * rather than more `inputs:` entries because the PLL's input range is checked AFTER it.
  */
 export function pllState(p, k) {
   if (!k) return { in: 0 };
   const held = (k.plls || {})[p.id] || {};
   if (!p.sys) return held;
-  return { in: k.pllIn || 0, mul: k.pllMul, div: held.div };
+  return { in: k.pllIn || 0, pre: k.pllPre, mul: k.pllMul, div: held.div };
 }
 
 function pllDefaultState(p) {
   const st = { in: 0 };
-  const muls = p.def.multipliers || [], divs = p.def.dividers || [];
+  const pres = p.def.prediv || [], muls = p.def.multipliers || [], divs = p.def.dividers || [];
+  if (pres.length) st.pre = pres[0];
   if (muls.length) st.mul = muls[0];
   if (divs.length) st.div = divs[0];
   return st;
@@ -184,6 +189,7 @@ export function defaultClock(c) {
     sys: c.sysclk.sources[0],
     pre,
   };
+  if (sysPll && (sysPll.def.prediv || []).length) k.pllPre = sysPll.def.prediv[0];
   if (Object.keys(preSrc).length) k.preSrc = preSrc;
   if (Object.keys(plls).length) k.plls = plls;
   return k;
@@ -191,6 +197,11 @@ export function defaultClock(c) {
 
 // The root prescaler (the one with no `source:`) — AHB on F1-style parts, HB on V00x.
 export const firstPre = c => Object.keys(c.prescalers || {}).find(n => !(c.prescalers[n].source));
+
+// The prescaler whose output IS HCLK, the bus clock. The root one unless the file says
+// otherwise with `clock.hclk:` — CH32H417 divides SYSCLK twice, HPRE to its V5F core
+// and then FPRE to HCLK (SDK `RCC_GetClocksFreq()`), so its root is a core clock.
+export const hclkTap = c => (c && c.hclk && (c.prescalers || {})[c.hclk] ? c.hclk : firstPre(c || {}));
 
 /**
  * Which node ids carry a clock right now. Ids match what the UI draws:
@@ -253,7 +264,7 @@ function feedingSet(c, k) {
  */
 export function clockSelectable(m = M) {
   const c = m.clock;
-  if (!c) return { sys: [], pllIn: [], pllMul: [], pre: {}, preSrc: {}, plls: {} };
+  if (!c) return { sys: [], pllIn: [], pllPre: [], pllMul: [], pre: {}, preSrc: {}, plls: {} };
   const inputsOf = def => (def.inputs || []).map((i, index) =>
     ({ index, name: i.name, source: i.source, div: i.div || 1 }));
   const list = pllList(c), sysPll = list.find(p => p.sys);
@@ -262,6 +273,7 @@ export function clockSelectable(m = M) {
     plls[p.id] = {
       id: p.id, label: p.label, output: p.output, sys: p.sys,
       inputs: inputsOf(p.def),
+      prediv: [...(p.def.prediv || [])],
       multipliers: [...(p.def.multipliers || [])],
       dividers: [...(p.def.dividers || [])],
       fixed: p.def.output_mhz !== undefined,
@@ -271,6 +283,7 @@ export function clockSelectable(m = M) {
   return {
     sys: [...c.sysclk.sources],
     pllIn: sysPll ? inputsOf(sysPll.def) : [],
+    pllPre: sysPll ? [...(sysPll.def.prediv || [])] : [],
     pllMul: sysPll ? [...(sysPll.def.multipliers || [])] : [],
     // `options:` is not required on a tap whose ONLY divider lives in its mux legs
     // (LTDC's choice 01, "SERDES_PLL clock divided by 2" — RM 4085-4089 — needs no
@@ -337,6 +350,7 @@ export function clockCalc(m = M, s = S) {
       id: p.id, label: p.label, output: p.output, sys: p.sys,
       in: inMhz, out: mhz,
       mul: p.def.output_mhz !== undefined ? null : (st.mul !== undefined ? Number(st.mul) : 1),
+      pre: st.pre !== undefined ? Number(st.pre) : 1,
       div: st.div !== undefined ? Number(st.div) : 1,
       index: st.in || 0, source: inp ? inp.source : null, name: inp ? inp.name : null,
       fixed: p.def.output_mhz !== undefined,
@@ -349,7 +363,7 @@ export function clockCalc(m = M, s = S) {
       const inp = (q.def.inputs || [])[st.in || 0] || null;
       const from = inp ? (src[inp.source] !== undefined ? src[inp.source] : out[inp.source]) : 0;
       if (from === undefined) continue;            // its input is a PLL not resolved yet
-      const inMhz = inp ? from / (inp.div || 1) : 0;
+      const inMhz = inp ? from / (inp.div || 1) / (st.pre !== undefined ? Number(st.pre) : 1) : 0;
       const mhz = q.def.output_mhz !== undefined ? Number(q.def.output_mhz)
         : inMhz * (st.mul !== undefined ? Number(st.mul) : 1) / (st.div !== undefined ? Number(st.div) : 1);
       record(q, inMhz, mhz, st, inp);
@@ -363,6 +377,9 @@ export function clockCalc(m = M, s = S) {
   const sysPll = out.plls.PLL;
   out.pllIn = sysPll ? sysPll.in : 0;
   out.PLLCLK = sysPll ? sysPll.out : 0;
+  // Which nodes carry a clock decides whether an INPUT limit counts: a PLL nobody uses
+  // is off, and its reference being wrong for it is not a fault of this configuration.
+  const on = feedingSet(c, k);
   for (const q of plls) {
     const rp = out.plls[q.id], d = q.def;
     if (d.max_mhz && rp.out > d.max_mhz) out.over.push(q.id);
@@ -371,24 +388,37 @@ export function clockCalc(m = M, s = S) {
       out.over.push(q.id);
       if (rp.out < d.target_mhz) out.under.push(q.id);
     }
+    if (!on.has(pllNode(q)) || out.over.includes(q.id)) continue;
+    // `in_mhz:` is the list of references the PLL can be TOLD it has (a REFSEL field):
+    // any other input frequency and the fixed output it prints is not what it makes.
+    const inList = Array.isArray(d.in_mhz) ? d.in_mhz : null;
+    if ((d.in_min_mhz !== undefined && rp.in < d.in_min_mhz)
+        || (inList && !inList.some(f => Math.abs(Number(f) - rp.in) < 1e-6))) {
+      out.over.push(q.id);
+      if (d.in_min_mhz !== undefined && rp.in < d.in_min_mhz) out.under.push(q.id);
+    } else if (d.in_max_mhz !== undefined && rp.in > d.in_max_mhz) out.over.push(q.id);
   }
 
   out.SYSCLK = src[k.sys] !== undefined ? src[k.sys] : (out[k.sys] !== undefined ? out[k.sys] : 0);
-  if (out.SYSCLK > c.sysclk.max_mhz) out.over.push('SYSCLK');
+  if (c.sysclk.max_mhz && out.SYSCLK > c.sysclk.max_mhz) out.over.push('SYSCLK');
 
   // ---- the taps, also in dependency order ------------------------------------
-  const p = c.prescalers || {}, fp = firstPre(c);
+  const p = c.prescalers || {}, fp = firstPre(c), hk = hclkTap(c);
   const divOf = name => {
     const held = k.pre ? k.pre[name] : undefined;
     return held !== undefined ? held : ((p[name].options || [1])[0]);
   };
-  out.HCLK = out.SYSCLK / (fp ? divOf(fp) : 1);
-  if (fp && p[fp].max_mhz && out.HCLK > p[fp].max_mhz) out.over.push(fp);
+  // The root prescaler's output. It is HCLK unless `clock.hclk:` names a tap further
+  // down, in which case it is published under its own name and HCLK is set below.
+  const rootOut = out.SYSCLK / (fp ? divOf(fp) : 1);
+  out.HCLK = rootOut;
+  if (fp && hk !== fp) out[fp] = rootOut;
+  if (fp && p[fp].max_mhz && rootOut > p[fp].max_mhz) out.over.push(fp);
 
   const baseOf = (name, v) => {
     const s = tapSource(v, name, k);
     let base;
-    if (!s || s === fp) base = out.HCLK;
+    if (!s || s === fp) base = rootOut;
     else if (s === 'SYSCLK') base = out.SYSCLK;
     else base = src[s] !== undefined ? src[s] : out[s];  // PLLCLK, a named PLL output, another tap
     if (base === undefined) return undefined;
@@ -411,7 +441,8 @@ export function clockCalc(m = M, s = S) {
   }
   // A tap whose source names nothing this file declares hangs off HCLK, which is
   // what it did before muxes existed; the validator is where that becomes an error.
-  for (const [name] of unresolved) out[name] = out.HCLK / divOf(name);
+  for (const [name] of unresolved) out[name] = rootOut / divOf(name);
+  if (hk && hk !== fp && out[hk] !== undefined) out.HCLK = out[hk];
 
   // The limit checks stay in FILE order so the `over` list reads the way the tree
   // is drawn, whatever order the frequencies had to be computed in.
@@ -438,7 +469,6 @@ export function clockCalc(m = M, s = S) {
   // `over` stays the full "out of specification" list (too fast, too slow, off
   // target) so every red box keeps its meaning; `under` is the subset that is
   // too SLOW, for a UI that wants to word the two cases differently.
-  const on = feedingSet(c, k);
   out.feeding = { SYSCLK: true };
   for (const id of Object.keys(c.sources)) out.feeding[id] = on.has(id);
   for (const q of plls) out.feeding[pllNode(q)] = on.has(pllNode(q));
@@ -458,7 +488,7 @@ export function clockCalc(m = M, s = S) {
   }
   // `pll` is the SYS PLL alone and keeps every key it had; `plls` is the map.
   out.pll = sysPll ? {
-    in: sysPll.in, out: sysPll.out, mul: sysPll.mul === null ? 1 : sysPll.mul,
+    in: sysPll.in, out: sysPll.out, mul: sysPll.mul === null ? 1 : sysPll.mul, pre: sysPll.pre,
     index: sysPll.index, source: sysPll.source, name: sysPll.name,
     feeding: on.has('PLL'),
   } : null;

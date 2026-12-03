@@ -478,3 +478,93 @@ test("tapSources() is null and tapSourceEntry() falls back to the bare-source sh
   const hb = e.M.clock.prescalers.HB;        // the root - no source: at all
   assert.equal(e.tapSourceEntry(hb, 'HB', e.S.clock), null, 'the root tap has no source to resolve at all');
 });
+
+// ---- CH32H417: SYSCLK -> HPRE -> V5F core -> FPRE -> HCLK (SDK RCC_GetClocksFreq) ----
+const h417 = () => { const e = fresh('CH32H417', 'QFN128'); e.compute(); return e; };
+const pllInIdx = (e, name) => e.M.clock.pll.inputs.findIndex(i => i.name === name);
+
+test('CH32H417 defaults are in specification', () => {
+  const r = h417().clockCalc();
+  assert.deepEqual(r.over, []);
+  assert.equal(r.HCLK, 25);
+});
+
+test('CH32H417 SDK preset 400/100: HPRE /1 feeds the V5F core, FPRE /4 gives HCLK', () => {
+  const e = h417();
+  e.setClock({ hse: 25, sys: 'PLLCLK', pllIn: pllInIdx(e, 'HSE'), pllPre: 1, pllMul: 16, pre: { CORE1: 1, HB: 4 } });
+  const r = e.clockCalc();
+  assert.equal(r.CORE1, 400);
+  assert.equal(r.HCLK, 100);
+  assert.equal(r.HB, 100);
+  assert.equal(e.periphClockMhz('USART1'), 100, 'HB2 peripherals run at HCLK, PPRE2 is not a bus divider');
+  assert.deepEqual(r.over, []);
+  const c = e.cSource();
+  assert.match(c, /CORE1 prescaler = 0000 \(bits 7:4\)/);
+  assert.match(c, /HB prescaler = 10 \(bits 17:16\)/, 'FPRE /4 is written to FPRE, not to HPRE');
+  assert.match(e.clockSummaryMarkdown(), /\| HB \(HCLK\) \| \/4 from CORE1 \| 100 MHz \|/);
+});
+
+test('CH32H417 SDK preset 480/240/120 is not an error, and HCLK above 160 is', () => {
+  const e = h417();
+  e.setClock({ sys: 'USBHS_PLL_CLK', pre: { CORE1: 2, HB: 2 } });
+  let r = e.clockCalc();
+  assert.equal(r.CORE1, 240);
+  assert.equal(r.HCLK, 120);
+  assert.deepEqual(r.over, []);
+  e.setClock({ sys: 'PLLCLK', pllIn: pllInIdx(e, 'HSE'), pllMul: 16, pre: { CORE1: 1, HB: 1 } });
+  r = e.clockCalc();
+  assert.equal(r.HCLK, 400);
+  assert.ok(r.over.includes('HB'), 'HCLK 400 MHz is above the 160 MHz limit');
+});
+
+test('CH32H417 SYS PLL input divider is checked against the 5..32 MHz input range', () => {
+  const e = h417();
+  e.setClock({ sys: 'PLLCLK', pllIn: pllInIdx(e, 'HSE'), pllPre: 64, pllMul: 16 });
+  const r = e.clockCalc();
+  assert.equal(r.pllIn, 25 / 64);
+  assert.ok(r.over.includes('PLL') && r.under.includes('PLL'));
+  assert.throws(() => e.setClock({ pllPre: 65 }), /pllPre/);
+});
+
+test('CH32H417 HSE 32 MHz is a legal crystal, but not for ETH_PLL', () => {
+  const e = h417();
+  e.setClock({ hse: 32 });
+  const r = e.clockCalc();
+  assert.ok(!r.over.includes('HSE'));
+  assert.ok(r.over.includes('ETH_PLL'), 'ETH_PLL makes 500 MHz only from 25 MHz, and ETH1G uses it');
+});
+
+test('CH32H417 USBHS_PLL from PLLCLK /N must land on a REFSEL frequency', () => {
+  const e = h417();
+  e.setClock({ sys: 'PLLCLK', pllIn: pllInIdx(e, 'HSE'), pllMul: 16 });
+  const idx = n => e.M.clock.plls.USBHS_PLL.inputs.findIndex(i => i.name === `PLLCLK /${n}`);
+  e.setClock({ plls: { USBHS_PLL: { in: idx(16) } } });
+  assert.ok(!e.clockCalc().over.includes('USBHS_PLL'), '400 / 16 = 25 MHz');
+  e.setClock({ plls: { USBHS_PLL: { in: idx(10) } } });
+  assert.ok(e.clockCalc().over.includes('USBHS_PLL'), '400 / 10 = 40 MHz has no REFSEL code');
+});
+
+test('CH32H417 ADC clock: HCLK / PPRE2 / ADCPRE, or USBHS_PLL / (code + 5), max 80 MHz', () => {
+  const e = h417();
+  e.setClock({ sys: 'PLLCLK', pllIn: pllInIdx(e, 'HSE'), pllMul: 16, pre: { CORE1: 1, HB: 4, PPRE2: 1, ADCPRE: 2 } });
+  assert.equal(e.clockCalc().ADC, 50);
+  e.setClock({ preSrc: { ADC: 'ADC_PLL' }, pre: { ADC_PLL: 6 } });
+  assert.equal(e.clockCalc().ADC, 80);
+  e.setClock({ pre: { ADC_PLL: 5 } });
+  assert.ok(e.clockCalc().over.includes('ADC'), '480 / 5 = 96 MHz');
+});
+test('CH32H417 project saved with the old tap names keeps HPRE in HPRE and FPRE in FPRE', () => {
+  const e = h417();
+  const old = e.projectObject();
+  // Old shape: HB was HPRE, FPRE was FPRE, inputs 16..31 were "HSE /1".."HSE /64".
+  old.clock = { ...old.clock, hse: 25, sys: 'PLLCLK', pllIn: 17, pllMul: 32, pre: { HB: 2, FPRE: 4, HB2: 1, ADC: 4 } };
+  delete old.clock.pllPre;
+  const res = e.projectApply(old);
+  assert.deepEqual(res.warnings.filter(w => /Clock/.test(w)), []);
+  assert.equal(e.S.clock.pllIn, pllInIdx(e, 'HSE'));
+  assert.equal(e.S.clock.pllPre, 2);
+  const r = e.clockCalc();
+  assert.equal(r.CORE1, 200, '25 / 2 x 32 = 400, HPRE /2');
+  assert.equal(r.HCLK, 50, 'FPRE /4');
+  assert.equal(e.S.clock.pre.ADCPRE, 4);
+});

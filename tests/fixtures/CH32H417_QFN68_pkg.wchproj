@@ -252,8 +252,6 @@ peripherals:
       Channel 0: Disable
       Channel 1: Disable
       Clock output: Disable
-      Filter 0: Disable
-      Filter 1: Disable
     remap: 0
   DMA1:
     settings:
@@ -946,10 +944,12 @@ clock:
     USBFS: 10
     UHSIF: 1
     LTDC: 1
+    CORE1: 1
     HB: 1
-    FPRE: 1
-    HB2: 1
-    ADC: 2
+    PPRE2: 1
+    ADCPRE: 2
+    ADC_PLL: 5
+  pllPre: 1
   preSrc:
     USBFS: USBHS_PLL_CLK
     RNG: SYSCLK
@@ -959,6 +959,7 @@ clock:
     UHSIF: SYSCLK
     LTDC: PLLCLK
     ETH1G: ETH_PLL clock / 4
+    ADC: ADCPRE
   plls:
     USBHS_PLL:
       in: 0

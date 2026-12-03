@@ -7,7 +7,7 @@ import { M, S, PACKAGES, pinType, gpioSpeedFor, signalAf, sigName } from './mode
 import { validateParam } from './params.js';
 import { record } from './history.js';
 import { E, compute } from './engine.js';
-import { clockCalc, firstPre, tapSetting } from './clock.js';
+import { clockCalc, firstPre, hclkTap, tapSetting } from './clock.js';
 // `user` is codegen's: main.c carries the same USER CODE blocks under the same
 // option, and two copies of that helper would be two things to keep in step.
 import { cFiles, gpioPlan, cfg, user, unwritableRemaps } from './codegen.js';
@@ -508,14 +508,15 @@ export const pinMapHeader = () => pinMap().text;
 export function clockSummaryMarkdown() {
   if (!M.clock) return `# ${M.mcu.name} — clocks\n\nThis MCU file has no clock section.\n`;
   const c = M.clock, k = S.clock, r = clockCalc();
-  const fp = firstPre(c);
+  const fp = firstPre(c), hk = hclkTap(c);
   const lines = [`# ${M.mcu.name} — clock configuration`, '', '| Node | Setting | Frequency |', '|---|---|---|'];
   if (c.sources.HSI) lines.push(`| HSI | fixed | ${num(c.sources.HSI.mhz)} MHz |`);
   if (c.sources.HSE) lines.push(`| HSE | crystal | ${num(k.hse)} MHz |`);
   if (c.sources.LSI) lines.push(`| LSI | fixed | ${num(c.sources.LSI.khz)} kHz |`);
-  if (c.pll) lines.push(`| PLL | ${c.pll.inputs[k.pllIn].name} × ${k.pllMul} | ${num(r.PLLCLK)} MHz |`);
+  if (c.pll) lines.push(`| PLL | ${c.pll.inputs[k.pllIn].name}${k.pllPre !== undefined && Number(k.pllPre) !== 1 ? ` / ${k.pllPre}` : ''} × ${k.pllMul} | ${num(r.PLLCLK)} MHz |`);
   lines.push(`| SYSCLK | source ${k.sys} | ${num(r.SYSCLK)} MHz |`);
-  if (fp) lines.push(`| HCLK | ${fp} /${k.pre[fp]} | ${num(r.HCLK)} MHz |`);
+  if (fp && hk === fp) lines.push(`| HCLK | ${fp} /${k.pre[fp]} | ${num(r.HCLK)} MHz |`);
+  else if (fp) lines.push(`| ${fp} | /${k.pre[fp]} | ${num(r[fp])} MHz |`);
   for (const [n, v] of Object.entries(c.prescalers || {})) {
     if (n === fp) continue;
     // `tapSetting()` (clock.js) — the SAME function `codegen.js`'s `rccSection()`
@@ -528,7 +529,7 @@ export function clockSummaryMarkdown() {
     // reproduced from the repo owner's own screen, 2026-09-14).
     const { from, div } = tapSetting(v, n, k);
     const setting = div ? `/${div}${from ? ` from ${from}` : ''}` : (from || '—');
-    lines.push(`| ${n} | ${setting} | ${num(r[n])} MHz |`);
+    lines.push(`| ${n === hk && hk !== fp ? `${n} (HCLK)` : n} | ${setting} | ${num(r[n])} MHz |`);
   }
   for (const d of c.derived || []) lines.push(`| ${d.name} | HCLK /${d.div} | ${num(r[d.name])} MHz |`);
   lines.push('');

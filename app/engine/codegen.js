@@ -44,7 +44,7 @@ import {
 } from './resources.js';
 import { E, compute } from './engine.js';
 import { generatorOption, userSection } from './export.js';
-import { clockCalc, firstPre, pllList, pllState, tapSource, tapSources, tapSourceEntry, tapSetting } from './clock.js';
+import { clockCalc, firstPre, hclkTap, pllList, pllState, tapSource, tapSources, tapSourceEntry, tapSetting } from './clock.js';
 import { PROJECT } from './project.js';
 import {
   constraintFor, constraintSentence, skippedClaim, gpioEffectiveMode,
@@ -919,9 +919,11 @@ function rccSection() {
     L.push('}');
     return L.join('\n');
   }
-  const r = clockCalc(), k = S.clock, fp = firstPre(M.clock);
-  L.push(`    /* SYSCLK ${r.SYSCLK} MHz from ${k.sys}${k.sys === 'PLLCLK' ? ` (${M.clock.pll.inputs[k.pllIn].name} x ${k.pllMul})` : ''} */`);
-  L.push(`    /* ${fp} /${k.pre[fp]} -> HCLK ${r.HCLK} MHz */`);
+  const r = clockCalc(), k = S.clock, fp = firstPre(M.clock), hk = hclkTap(M.clock);
+  L.push(`    /* SYSCLK ${r.SYSCLK} MHz from ${k.sys}${k.sys === 'PLLCLK' ? ` (${M.clock.pll.inputs[k.pllIn].name}`
+    + `${k.pllPre !== undefined && Number(k.pllPre) !== 1 ? ` / ${k.pllPre}` : ''} x ${k.pllMul})` : ''} */`);
+  L.push(hk === fp ? `    /* ${fp} /${k.pre[fp]} -> HCLK ${r.HCLK} MHz */`
+    : `    /* ${fp} /${k.pre[fp]} -> ${fp} ${r[fp]} MHz; HCLK is ${hk}'s output, ${r.HCLK} MHz */`);
   // A second PLL gets its own line: its output is what the taps below are divided from,
   // so a reader who cannot see it cannot check their arithmetic.
   for (const p of pllList(M.clock)) {

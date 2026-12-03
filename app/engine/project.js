@@ -158,10 +158,36 @@ function normaliseGpioSpeeds() {
  * map is merged key by key, and a value the part does not offer is dropped and named
  * rather than applied - the same contract as the GPIO speed and the DMA channel.
  */
+/**
+ * A project saved before the MCU file renamed its taps or reshaped its PLL inputs.
+ * `clock.legacy.pre` maps OLD tap names to new ones, and `clock.legacy.pll_inputs`
+ * lists the OLD `pll.inputs` as `{ source, div }`. A file is old when its `pre` holds a
+ * name from `legacy.pre` that is no longer a tap (a new file always writes every tap).
+ * Without this an old CH32H417 file loads its HPRE value into FPRE, silently.
+ */
+function migrateClock(saved, c) {
+  const lg = c.legacy;
+  if (!lg || !saved.pre || typeof saved.pre !== 'object') return saved;
+  const ren = lg.pre || {};
+  if (!Object.keys(ren).some(n => n in saved.pre && !(c.prescalers || {})[n])) return saved;
+  const out = { ...saved, pre: {} };
+  for (const [n, v] of Object.entries(saved.pre)) out.pre[ren[n] || n] = v;
+  const old = (lg.pll_inputs || [])[saved.pllIn];
+  if (old && saved.pllPre === undefined && c.pll) {
+    const idx = (c.pll.inputs || []).findIndex(i => i.source === old.source && (i.div || 1) === 1);
+    if (idx >= 0 && (c.pll.prediv || []).some(d => Number(d) === Number(old.div || 1))) {
+      out.pllIn = idx;
+      out.pllPre = old.div || 1;
+    }
+  }
+  return out;
+}
+
 function applyClock(saved) {
   const out = [];
   if (!saved || typeof saved !== 'object' || !M.clock || !S.clock) return out;
   const c = M.clock, k = S.clock;
+  saved = migrateClock(saved, c);
   const drop = (what, val, why) => out.push(`Clock ${what}: "${val}" ${why}; using this part's default.`);
   for (const [key, val] of Object.entries(saved)) {
     if (key === 'pre') {
@@ -192,11 +218,19 @@ function applyClock(saved) {
           if ((p.def.multipliers || []).some(m => String(m) === String(st.mul))) held.mul = st.mul;
           else drop(`${id} multiplier`, st.mul, 'is not one of its multipliers');
         }
+        if (st.pre !== undefined) {
+          if ((p.def.prediv || []).some(d => String(d) === String(st.pre))) held.pre = st.pre;
+          else drop(`${id} input divider`, st.pre, 'is not one of its input dividers');
+        }
         if (st.div !== undefined) {
           if ((p.def.dividers || []).some(d => String(d) === String(st.div))) held.div = st.div;
           else drop(`${id} divider`, st.div, 'is not one of its dividers');
         }
       }
+    } else if (key === 'pllPre') {
+      const pres = (c.pll || {}).prediv || [];
+      if (pres.some(d => String(d) === String(val))) k.pllPre = val;
+      else drop('PLL input divider', val, 'is not one of its input dividers');
     } else {
       k[key] = val;
     }

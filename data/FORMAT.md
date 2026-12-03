@@ -1199,7 +1199,33 @@ clock:
 
 A prescaler with no `source` hangs off SYSCLK. Otherwise `source` names another
 prescaler, an oscillator, `SYSCLK`, `PLLCLK` or a `plls:` output. `min_mhz` / `max_mhz`
-drive the red out-of-spec warnings.
+drive the red out-of-spec warnings. `sysclk.max_mhz` is optional.
+
+The prescaler with no `source` is the root and its output is HCLK, unless
+`clock.hclk: <prescaler>` names another one. CH32H417 needs this: HPRE divides SYSCLK
+to the V5F core, then FPRE divides that to HCLK, so its root is a core clock.
+
+```yaml
+clock:
+  hclk: HB                      # optional; the prescaler whose output is HCLK
+  pll:
+    inputs: [...]
+    prediv: [1, 2, 3, 4]        # optional; a divider IN FRONT of the multiplier
+    multipliers: [4, 6, 8]
+    in_min_mhz: 5               # optional; the PLL input range, after `prediv`
+    in_max_mhz: 32
+    min_mhz: 100                # optional; the PLL output range
+    max_mhz: 600
+```
+
+| Key | Means |
+|---|---|
+| `hclk` | the prescaler whose output is HCLK (the bus clock). Default: the root prescaler |
+| `prediv` | on `pll:` or a `plls:` entry: a divider in front of the multiplier, as its own `<select>`. Saved as `pllPre` (SYS PLL) or `plls.<ID>.pre` |
+| `in_min_mhz` / `in_max_mhz` | the PLL input range. Out of range is an error, but only while the PLL feeds something |
+| `in_mhz` | a list of the only input frequencies the PLL accepts (a REFSEL field). Any other is an error, but only while the PLL feeds something |
+| `min_mhz` / `max_mhz` | the PLL output range |
+| `legacy` | optional; lets a project saved before the tree changed open correctly. `legacy.pre` maps OLD tap names to new ones (`{HB: CORE1, FPRE: HB}`). `legacy.pll_inputs` is the OLD `pll.inputs` list as `{source, div}`; the old `pllIn` becomes the new `source` input plus `pllPre: div`. A project is old when its `pre` holds a `legacy.pre` name that is no longer a tap |
 
 ### `plls:` — more than one PLL, and a per-peripheral source mux
 
@@ -1236,7 +1262,7 @@ clock:
 |---|---|
 | `plls.<ID>.output` | **required** — the node name other taps, `sysclk.sources` and other PLLs cite. It may not collide with an oscillator, another PLL's output, or a reserved name |
 | `output_mhz` / `multipliers` | **exactly one.** `output_mhz` is a PLL whose output the silicon fixes; `multipliers` is one the user picks. Both, or neither, is an error |
-| `inputs[].source` | an oscillator, `PLLCLK` (the SYS PLL), or another PLL's `output`. A cycle is an error |
+| `inputs[].source` | an oscillator, `PLLCLK` (the SYS PLL), or another PLL's `output`. A cycle is an error. The SYS PLL (`pll:`) may also take a `plls:` output |
 | `source:` as a **list** | a mux. `clockCalc()` computes from the chosen entry, the `.wchproj` round-trips it, undo/redo covers it |
 | `default:` / `default_source:` | the value and the mux entry the tab opens on. Each must be in its own list — **the engine falls back to the first entry silently**, so a typo would ship a tab that looks deliberate and is not, which is why the validator refuses it |
 
@@ -1250,7 +1276,7 @@ the clock tab uses those for structure rather than for a node.
 makes that output conditional — CH32H417's USBHS_PLL is 480 MHz *only* when
 `USBHSPLL_REFSEL[1:0]` matches the actual input frequency (RM `:4266-4274`) — the
 condition belongs in the file too, or the tab computes a number the hardware will not
-produce. A computed number that is wrong is worse than a missing one.
+produce. `in_mhz:` is how the file says it. A computed number that is wrong is worse than a missing one.
 
 **All of this is checked**, and every check has been seen to fail:
 `python tools/validate_clock_selftest.py` plants eleven breaks one at a time — plus the

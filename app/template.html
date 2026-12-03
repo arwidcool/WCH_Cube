@@ -3325,6 +3325,11 @@ function renderClock() {
     const bits = [`<select data-pllin="${attr(id)}" aria-label="${attr(p.label + ' source')}">`
       + p.inputs.map(i2 => `<option value="${i2.index}"${(pllSt(id).in || 0) === i2.index ? ' selected' : ''}>${esc(i2.name)}`
         + `${i2.div > 1 && !new RegExp('/\\s*' + i2.div + '$').test(i2.name) ? ' / ' + i2.div : ''}</option>`).join('') + '</select>'];
+    if ((p.prediv || []).length) {
+      bits.push(`<div class="mul"><span>÷</span><select data-pllpre="${attr(id)}" aria-label="${attr(p.label + ' input divider')}">`
+        + p.prediv.map(d => `<option value="${d}"${String(d) === String(pllSt(id).pre) ? ' selected' : ''}>${d}</option>`).join('')
+        + '</select></div>');
+    }
     if (p.multipliers.length) {
       bits.push(`<div class="mul"><span>×</span><select data-pllmul="${attr(id)}" aria-label="${attr(p.label + ' multiplier')}">`
         + p.multipliers.map(m => `<option value="${m}"${String(m) === String(pllSt(id).mul) ? ' selected' : ''}>${m}</option>`).join('')
@@ -3378,6 +3383,11 @@ function renderClock() {
       over: rs.over !== undefined ? rs.over : r.over.includes(s),
     });
   }
+  // "input 0.39 MHz (5–32)": the PLL's own reference range beside the reference it is
+  // getting, so a PLL fed too slow or too fast says which side it is on.
+  const pllInLim = (d, mhz) => `input ${f(mhz)} MHz`
+    + (Array.isArray(d.in_mhz) ? ` (${d.in_mhz.join('/')})`
+      : d.in_min_mhz !== undefined || d.in_max_mhz !== undefined ? ` (${d.in_min_mhz ?? 0}\u2013${d.in_max_mhz ?? '\u221e'})` : '');
   if (c.pll) node('PLL', COL.pll, {
     title: 'PLL',
     // The divider is appended only when the input's own name does not already carry it.
@@ -3385,9 +3395,11 @@ function renderClock() {
     body: `<select id="ck-pllin" aria-label="PLL source">` + sel.pllIn.map(i2 =>
         `<option value="${i2.index}"${k.pllIn === i2.index ? ' selected' : ''}>${esc(i2.name)}`
         + `${i2.div > 1 && !new RegExp('/\\s*' + i2.div + '$').test(i2.name) ? ' / ' + i2.div : ''}</option>`).join('') + '</select>' +
+      ((sel.pllPre || []).length ? `<div class="mul"><span>\u00f7</span><select id="ck-pllpre" aria-label="PLL input divider">` + sel.pllPre.map(d =>
+        `<option value="${d}"${String(d) === String(k.pllPre) ? ' selected' : ''}>${d}</option>`).join('') + '</select></div>' : '') +
       `<div class="mul"><span>\u00d7</span><select id="ck-pllmul" aria-label="PLL multiplier">` + sel.pllMul.map(m =>
         `<option value="${m}"${String(m) === String(k.pllMul) ? ' selected' : ''}>${m}</option>`).join('') + '</select></div>',
-    val: r.PLLCLK, unit: 'MHz PLLCLK', lim: `input ${f(r.pllIn)} MHz`,
+    val: r.PLLCLK, unit: 'MHz PLLCLK', lim: pllInLim(c.pll, r.pllIn), over: r.over.includes('PLL'),
   });
   // Every PLL that is not the SYS one. `outNode` maps an OUTPUT name (PLLCLK,
   // USBHS_PLL_CLK) to the node that produces it, which is what a tap's mux, another
@@ -3403,7 +3415,8 @@ function renderClock() {
       title: p.label,
       body: pllSel(p.id, p),
       val: rp.out, unit: 'MHz ' + p.output,
-      lim: p.fixed ? `fixed ${f(rp.out)} MHz output` : `input ${f(rp.in)} MHz`,
+      lim: p.fixed ? `fixed ${f(rp.out)} MHz output` + (Array.isArray((c.plls[p.id] || {}).in_mhz) ? `, ${pllInLim(c.plls[p.id], rp.in)}` : '')
+        : pllInLim(c.plls[p.id] || {}, rp.in),
       over: r.over.includes(p.id),
     });
   }
@@ -3411,11 +3424,14 @@ function renderClock() {
     title: 'System clock mux',
     body: `<select id="ck-sys" aria-label="System clock source">`
       + sel.sys.map(s => `<option${s === k.sys ? ' selected' : ''}>${esc(s)}</option>`).join('') + '</select>',
-    val: r.SYSCLK, unit: 'MHz SYSCLK', lim: `max ${c.sysclk.max_mhz} MHz`, over: r.over.includes('SYSCLK'),
+    val: r.SYSCLK, unit: 'MHz SYSCLK', lim: c.sysclk.max_mhz ? `max ${c.sysclk.max_mhz} MHz` : '', over: r.over.includes('SYSCLK'),
   });
+  // On a part whose HCLK is a tap further down (`clock.hclk:`, CH32H417's FPRE), the
+  // root prescaler's output is a core clock and is labelled with its own name.
+  const hk = hclkTap(c);
   if (fp) node('pre:' + fp, COL.root, {
     title: c.prescalers[fp].label || `${fp} prescaler`,
-    body: preSel(fp), val: r.HCLK, unit: 'MHz HCLK',
+    body: preSel(fp), val: hk === fp ? r.HCLK : r[fp], unit: hk === fp ? 'MHz HCLK' : 'MHz ' + fp,
     lim: c.prescalers[fp].max_mhz ? `max ${c.prescalers[fp].max_mhz} MHz` : '', over: r.over.includes(fp),
   });
   // The node a tap hangs off, for ONE source name. A mux draws one edge per entry in
@@ -3444,7 +3460,7 @@ function renderClock() {
     const lim = [v.min_mhz ? `min ${v.min_mhz}` : '', v.max_mhz ? `max ${v.max_mhz}` : '', v.target_mhz ? `must be ${v.target_mhz}` : ''].filter(Boolean).join(', ');
     node('pre:' + name, COL.tap, {
       title: v.label || `${name} prescaler`, body: srcSel(name) + preSel(name),
-      val: r[name], unit: 'MHz ' + name, lim: lim ? lim + ' MHz' : '', over: r.over.includes(name),
+      val: r[name], unit: 'MHz ' + (name === hk ? 'HCLK' : name), lim: lim ? lim + ' MHz' : '', over: r.over.includes(name),
     });
   }
   for (const d of c.derived || []) node('drv:' + d.name, COL.tap, {
@@ -3499,6 +3515,7 @@ function renderClock() {
   // showing a configuration the engine does not have (it could, before round 2).
   const setVal = (q, v) => { const n = el.querySelector(q); if (n && String(n.value) !== String(v)) n.value = String(v); };
   setVal('#ck-sys', k.sys); setVal('#ck-pllin', k.pllIn); setVal('#ck-pllmul', k.pllMul); setVal('#ck-hse', k.hse);
+  if (k.pllPre !== undefined) setVal('#ck-pllpre', k.pllPre);
   el.querySelectorAll('select[data-pre]').forEach(s => {
     if (String(s.value) !== String(k.pre[s.dataset.pre])) s.value = String(k.pre[s.dataset.pre]);
   });
@@ -3510,6 +3527,7 @@ function renderClock() {
   });
   el.querySelectorAll('select[data-pllin]').forEach(s => setVal(`select[data-pllin="${s.dataset.pllin}"]`, pllSt(s.dataset.pllin).in || 0));
   el.querySelectorAll('select[data-pllmul]').forEach(s => setVal(`select[data-pllmul="${s.dataset.pllmul}"]`, pllSt(s.dataset.pllmul).mul));
+  el.querySelectorAll('select[data-pllpre]').forEach(s => setVal(`select[data-pllpre="${s.dataset.pllpre}"]`, pllSt(s.dataset.pllpre).pre));
   el.querySelectorAll('select[data-plldiv]').forEach(s => setVal(`select[data-plldiv="${s.dataset.plldiv}"]`, pllSt(s.dataset.plldiv).div));
 
   // ---- 3. measure, place, connect --------------------------------------------
@@ -3667,6 +3685,7 @@ document.getElementById('clock').addEventListener('change', e => {
   if (t.id === 'ck-sys') clockApply({ sys: t.value });
   else if (t.id === 'ck-pllin') clockApply({ pllIn: +t.value });
   else if (t.id === 'ck-pllmul') clockApply({ pllMul: +t.value });
+  else if (t.id === 'ck-pllpre') clockApply({ pllPre: +t.value });
   else if (t.id === 'ck-hse') clockApply({ hse: +t.value });
   else if (t.dataset.pre) clockApply({ pre: { [t.dataset.pre]: +t.value } });
   // A tap's source mux and a second PLL's three controls. Each goes through setClock()
@@ -3675,6 +3694,7 @@ document.getElementById('clock').addEventListener('change', e => {
   else if (t.dataset.presrc) clockApply({ preSrc: { [t.dataset.presrc]: t.value } });
   else if (t.dataset.pllin) clockApply({ plls: { [t.dataset.pllin]: { in: +t.value } } });
   else if (t.dataset.pllmul) clockApply({ plls: { [t.dataset.pllmul]: { mul: +t.value } } });
+  else if (t.dataset.pllpre) clockApply({ plls: { [t.dataset.pllpre]: { pre: +t.value } } });
   else if (t.dataset.plldiv) clockApply({ plls: { [t.dataset.plldiv]: { div: +t.value } } });
 });
 // The clock tab is display:none until selected, and hidden boxes measure 0, so

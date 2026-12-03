@@ -449,6 +449,9 @@ export function setClock(patch) {
     } else if (k === 'pllMul') {
       const muls = (c.pll || {}).multipliers || [];
       if (!muls.some(m => String(m) === String(v))) throw bad('pllMul', v, muls.map(String));
+    } else if (k === 'pllPre') {
+      const pres = (c.pll || {}).prediv || [];
+      if (!pres.some(d => String(d) === String(v))) throw bad('pllPre', v, pres.map(String));
     } else if (k === 'hse') {
       // out of the datasheet range is ALLOWED and shows red — only nonsense is refused
       if (!Number.isFinite(v) || v <= 0) throw new Error(`setClock: hse must be a positive number, got ${v}`);
@@ -477,7 +480,9 @@ export function setClock(patch) {
         const q = named.find(n => n.id === id);
         if (!q) throw bad('PLL', id, named.map(n => n.id));
         const inputs = q.def.inputs || [], muls = q.def.multipliers || [], divs = q.def.dividers || [];
+        const pres = q.def.prediv || [];
         if (st.in !== undefined && !inputs[st.in]) throw bad(`plls.${id}.in`, st.in, inputs.map((i, n) => `${n}=${i.name}`));
+        if (st.pre !== undefined && !pres.some(d => String(d) === String(st.pre))) throw bad(`plls.${id}.pre`, st.pre, pres.map(String));
         if (st.mul !== undefined && !muls.some(mu => String(mu) === String(st.mul))) throw bad(`plls.${id}.mul`, st.mul, muls.map(String));
         if (st.div !== undefined && !divs.some(d => String(d) === String(st.div))) throw bad(`plls.${id}.div`, st.div, divs.map(String));
       }

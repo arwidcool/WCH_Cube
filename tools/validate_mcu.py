@@ -784,10 +784,29 @@ def check_clock(doc: dict, r: Report) -> None:
     pll = clock.get("pll") or {}
     for i, inp in enumerate(pll.get("inputs") or []):
         src = (inp or {}).get("source")
-        if src and src not in sources:
-            r.error(f"clock.pll.inputs[{i}]", f"source `{src}` is not in clock.sources")
+        # CH32H417's PLLSRC can take another PLL's output (USBHS_PLL, ETH_PLL, ...).
+        if src and src not in sources and src not in pll_outputs:
+            r.error(f"clock.pll.inputs[{i}]",
+                    f"source `{src}` is not in clock.sources or a `clock.plls` output")
     if pll and not pll.get("multipliers"):
         r.error("clock.pll", "no `multipliers`")
+
+    # `prediv:` (divider in front of the multiplier) and the input-range keys, on the SYS
+    # PLL and on every named one alike.
+    for pw, pl in [("clock.pll", pll)] + [(f"clock.plls.{pid}", pl) for pid, pl in plls.items()]:
+        if not isinstance(pl, dict) or not pl:
+            continue
+        pre = pl.get("prediv")
+        if pre is not None and (not isinstance(pre, list) or not pre
+                                or any(not isinstance(d, (int, float)) or d <= 0 for d in pre)):
+            r.error(pw, "`prediv:` must be a non-empty list of positive numbers")
+        lo, hi = pl.get("in_min_mhz"), pl.get("in_max_mhz")
+        if lo is not None and hi is not None and lo > hi:
+            r.error(pw, f"`in_min_mhz: {lo}` is above `in_max_mhz: {hi}`")
+        ins = pl.get("in_mhz")
+        if ins is not None and (not isinstance(ins, list) or not ins
+                                or any(not isinstance(f, (int, float)) or f <= 0 for f in ins)):
+            r.error(pw, "`in_mhz:` must be a non-empty list of positive frequencies")
 
     # Each secondary PLL gets the checks the SYS PLL has had, plus the two the SYS PLL
     # cannot need: an input naming another PLL, and therefore a cycle.
@@ -816,6 +835,9 @@ def check_clock(doc: dict, r: Report) -> None:
                     f"`{src}` is neither an oscillator, PLLCLK, nor a `clock.plls` output")
 
     prescalers = clock.get("prescalers") or {}
+    hk = clock.get("hclk")
+    if hk is not None and hk not in prescalers:
+        r.error("clock.hclk", f"`{hk}` is not a `clock.prescalers` entry")
     # a prescaler may hang off SYSCLK, another prescaler, an oscillator, the PLL, or any
     # secondary PLL's output
     known = set(prescalers) | set(sources) | {"SYSCLK", "PLLCLK"} | set(pll_outputs)

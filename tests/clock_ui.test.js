@@ -39,10 +39,10 @@ async function onClockTab(page, mcu) {
 //                        catches code assuming `M.clock.pll` exists.
 //   CH32L103             HSI/HSE/LSI/LSE with a PLL, the second family.
 //   CH32H417             the richest clock tree in the repo and the opposite failure
-//                        mode from CH32X035: FOUR oscillators, a six-source SYS PLL whose
-//                        `inputs:` spell out 32 (source, divider) PAIRS, 32 multipliers
-//                        including half steps (8.5, 9.5 …), a 400 MHz ceiling and a
-//                        prescaler run with a HOLE in it (HPRE has no /32). Nothing swept
+//                        mode from CH32X035: FOUR oscillators, a six-source SYS PLL with a
+//                        /1../64 input divider, 32 multipliers
+//                        including half steps (8.5, 9.5 …), two prescalers in a row
+//                        (HPRE, FPRE) and a run with a HOLE in it (HPRE has no /32). Nothing swept
 //                        this part until 2026-09-12; a tab that renders the three small
 //                        parts correctly proves nothing about the one whose muxes are
 //                        long enough to lay out wrongly.
@@ -272,8 +272,8 @@ test('the clock tab is silent: no console errors or warnings while configuring i
 //  THE PLANTED BREAK — the sweep above is green, and green is a claim about the app
 //  that is worth exactly as much as the proof that it could have been red.
 //
-//  CH32H417 is why this is not ceremony. Its `#ck-pllin` carries 32 (source, divider)
-//  pairs and its `#ck-sys` three sources; a renderer that quietly truncated either would
+//  CH32H417 is why this is not ceremony. Its `#ck-pllin` carries 6 PLL sources
+//  and its `#ck-sys` six sources; a renderer that quietly truncated either would
 //  look completely normal on CH32V006 (2 PLL inputs, 3 sysclk sources) and on CH32X035
 //  (no PLL at all). The two mutations below are that defect, applied to a COPY of
 //  dist/index.html so nothing in the tree is touched, and each must be caught ON THE PART
@@ -289,10 +289,10 @@ import { withMutantDist as mutantOf } from './lib/mutant.js';
 
 // [anchor in dist/index.html, the truncation, which mux it cripples, what the sweep says]
 const BREAKS = [
-  ['sel.pllIn.map(i2 =>', 'sel.pllIn.slice(0, 8).map(i2 =>', 'ck-pllin',
-   'the PLL source mux offers 8 of the 32 (source, divider) pairs CH32H417 has'],
+  ['sel.pllIn.map(i2 =>', 'sel.pllIn.slice(0, 2).map(i2 =>', 'ck-pllin',
+   'the PLL source mux offers 2 of the 6 sources CH32H417 has'],
   ['sel.sys.map(s =>', 'sel.sys.slice(0, 1).map(s =>', 'ck-sys',
-   'the SYSCLK mux offers 1 of the 3 sources CH32H417 has'],
+   'the SYSCLK mux offers 1 of the 6 sources CH32H417 has'],
 ];
 
 for (const [find, replace, id, what] of BREAKS) {
